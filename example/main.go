@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"time"
 
-	"example.com/utils-go/config"
-	"example.com/utils-go/headers"
-	"example.com/utils-go/httpx"
-	"example.com/utils-go/pagination"
+	"github.com/esrid/utils-go/config"
+	"github.com/esrid/utils-go/headers"
+	"github.com/esrid/utils-go/httpx"
+	"github.com/esrid/utils-go/pagination"
 )
 
 type Config struct {

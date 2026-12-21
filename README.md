@@ -19,7 +19,7 @@ This intentionally **does not try to build a web framework**. It contains eight 
 
 ## Setup
 
-1. Replace `module example.com/utils-go` in `go.mod` with your own import path, if using as a separate module. Update the imports in `example/main.go`.
+1. The module path is `github.com/esrid/utils-go`. If you fork it, replace it in `go.mod` and update the imports in `example/main.go`.
 2. Run `go mod tidy` once to download/checksum the two external dependencies and generate `go.sum`.
 3. Run `go test -race ./...` with Go 1.27.5+.
 4. Run `go run ./example`.
@@ -63,7 +63,7 @@ err := retry.Do(ctx, retry.Options{
 })
 ```
 
-Import `example.com/utils-go/retry` (or your own module path), plus `context`, `errors` and `time` as needed.
+Import `github.com/esrid/utils-go/retry` (or your own module path), plus `context`, `errors` and `time` as needed.
 
 ## Password example
 
@@ -94,7 +94,7 @@ err = sessions.Replace(r.Context(), w, r, user.ID)
 // On logout: err := sessions.Revoke(r.Context(), w, r)
 ```
 
-Imports: `example.com/utils-go/password`, `example.com/utils-go/session`, and `time` as needed.
+Imports: `github.com/esrid/utils-go/password`, `github.com/esrid/utils-go/session`, and `time` as needed.
 
 ## Rate limiting example
 
@@ -112,7 +112,7 @@ if err != nil { /* handle error */ }
 http.Handle("/login", limiter.Middleware(loginHandler))
 ```
 
-Imports: `example.com/utils-go/ratelimit`, `golang.org/x/time/rate`, `time`, `net/http` as needed.
+Imports: `github.com/esrid/utils-go/ratelimit`, `golang.org/x/time/rate`, `time`, `net/http` as needed.
 
 ## Security limitations
 
