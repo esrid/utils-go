@@ -1,6 +1,6 @@
 # utils-go — minimal utilities for a normal Go web app
 
-This intentionally **does not try to build a web framework**. It contains eight focused packages for a small Go web app. Only the authentication and rate-limiting packages add dependencies (`golang.org/x/crypto` and `golang.org/x/time`).
+This intentionally **does not try to build a web framework**. It contains nine focused packages for a small Go web app. Only the authentication and rate-limiting packages add dependencies (`golang.org/x/crypto` and `golang.org/x/time`).
 
 **Requirements:** Go 1.27.5+ (latest security-patched Go 1.27 at creation, December 2026). `encoding/json/v2` is stable in Go 1.27.
 
@@ -13,6 +13,7 @@ This intentionally **does not try to build a web framework**. It contains eight 
 | `pagination` | Validate `limit` and `offset` with maximum limits | Avoid subtle mistakes in list endpoints |
 | `headers` | Consistent browser security headers, opt-in CSP and HSTS | Simple security defaults without pretending to solve authentication |
 | `retry` | Context-aware retries with capped exponential backoff and optional full jitter | Handle transient failures in safe-to-repeat operations |
+| `jobs` | Bounded worker pool with optional periodic tasks | Limit concurrent work and detect a full queue |
 | `password` | Argon2id PHC hashing, verification, rehash detection | Password storage using per-password random salts |
 | `session` | Opaque server-stored sessions with secure cookies, revoke and rotate | Simple HTTPS login/logout on one server instance |
 | `ratelimit` | Bounded per-client token buckets and HTTP 429 middleware | Throttle login/registration and sensitive endpoints |
@@ -64,6 +65,27 @@ err := retry.Do(ctx, retry.Options{
 ```
 
 Import `github.com/esrid/utils-go/retry` (or your own module path), plus `context`, `errors` and `time` as needed.
+
+## Background jobs
+
+Create one pool for the application and call `Close` on shutdown to drain accepted work. Jobs live in memory and are lost on restart. Use an application context for work that should continue after an HTTP request ends.
+
+```go
+pool, err := jobs.New(4, 64) // Four workers and up to 64 waiting tasks.
+if err != nil {
+    return err
+}
+defer pool.Close()
+
+result, err := pool.Submit(ctx, refreshCache) // func(context.Context) error
+if err != nil {
+    return err // Includes jobs.ErrFull when the queue is full.
+}
+// Other work can run here.
+return <-result
+```
+
+For periodic work, `pool.Every(ctx, time.Minute, refreshCache)` blocks until cancellation, shutdown or a task error. It waits one minute before the first run and after each completion. A full queue skips that run.
 
 ## Password example
 
