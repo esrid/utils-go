@@ -1,6 +1,6 @@
 # utils-go — minimal utilities for a normal Go web app
 
-This intentionally **does not try to build a web framework**. It contains four small, independent packages that cover common web-app edges, without unnecessary abstractions or external dependencies.
+This intentionally **does not try to build a web framework**. It contains eight focused packages for a small Go web app. Only the authentication and rate-limiting packages add dependencies (`golang.org/x/crypto` and `golang.org/x/time`).
 
 **Requirements:** Go 1.27.5+ (latest security-patched Go 1.27 at creation, December 2026). `encoding/json/v2` is stable in Go 1.27.
 
@@ -12,13 +12,18 @@ This intentionally **does not try to build a web framework**. It contains four s
 | `config` | Load a flat typed struct from environment variables, with defaults, required fields and a validation hook | Startup mistakes should fail fast |
 | `pagination` | Validate `limit` and `offset` with maximum limits | Avoid subtle mistakes in list endpoints |
 | `headers` | Consistent browser security headers, opt-in CSP and HSTS | Simple security defaults without pretending to solve authentication |
+| `retry` | Context-aware retries with capped exponential backoff and optional full jitter | Handle transient failures in safe-to-repeat operations |
+| `password` | Argon2id PHC hashing, verification, rehash detection | Password storage using per-password random salts |
+| `session` | Opaque server-stored sessions with secure cookies, revoke and rotate | Simple HTTPS login/logout on one server instance |
+| `ratelimit` | Bounded per-client token buckets and HTTP 429 middleware | Throttle login/registration and sensitive endpoints |
 
 ## Setup
 
 1. Replace `module example.com/utils-go` in `go.mod` with your own import path, if using as a separate module. Update the imports in `example/main.go`.
-2. Run `go test ./...`.
-3. Run `go run ./example`.
-4. Try:
+2. Run `go mod tidy` once to download/checksum the two external dependencies and generate `go.sum`.
+3. Run `go test -race ./...` with Go 1.27.5+.
+4. Run `go run ./example`.
+5. Try:
    - `curl http://localhost:8080/healthz`
    - `curl 'http://localhost:8080/messages?limit=10&offset=20'`
    - `curl -i -X POST -H 'Content-Type: application/json' --data '{"text":"hello"}' http://localhost:8080/echo`
@@ -33,16 +38,92 @@ Or move the packages into your app's `internal/` directory, which I'd recommend 
 - **Output errors:** `WriteJSON` serializes before committing the status. Any failure when writing to the client after headers are sent cannot be retracted.
 - **Config:** Supports only *flat* exported fields with `env`, `default`, `required` tags. It intentionally does not load `.env` files, expand environment variables, handle nested structs, or connect to a secret manager. `Validate() error` is called when implemented on `*T`. An empty variable (`PORT=`) counts as unset, so you cannot override a default with an empty string. All invalid fields are reported at once, without their values.
 - **Pagination:** `Parse` takes a maximum offset as well as a maximum limit. Offset-based pagination can be inefficient on very large tables; cursor pagination is deliberately not included.
+- **Retries:** Set `Attempts` and choose `RetryIf` carefully. `retry.Do` stops for context cancellation/deadline errors. Backoff is capped and optionally jittered. Only retry operations that are safe to repeat: prefer idempotent reads or writes protected by an idempotency key. Retrying every HTTP POST blindly can duplicate actions.
 - **Server timeouts:** Set `ReadTimeout` on your `http.Server`, as the example does. `ReadHeaderTimeout` alone does not stop a client from sending its body very slowly.
 - **Security:** `headers.Browser` is not CSRF protection, session management, authentication, authorization, XSS sanitization or a substitute for HTTPS. CSP is intentionally opt-in and must be designed for your assets. HSTS is opt-in and only appropriate when the site is always delivered over HTTPS.
-- **No login package:** Password hashing/session management should depend on your app's login requirements and often benefit from a maintained library, not from small homemade security wrappers.
+- **Passwords:** `password.Hash` uses Argon2id (19 MiB, t=2, p=1) and a fresh random 16-byte salt per password, with PHC-encoded parameters. `Verify` limits parsing costs. Rate-limit authentication attempts and calibrate Argon2 memory/time for your deployment. No password complexity rules, account checks, MFA, reset emails, or complete login endpoints are provided.
+- **Session cookies:** `session.Manager` always sets `__Host-session` with `Secure`, `HttpOnly`, `SameSite=Lax`, path `/` and no Domain. **HTTPS is required** (local plain-HTTP browser behavior varies). Generate new sessions on login and privilege changes; call `Replace` when an existing cookie may be present. Only token *digests* are stored, not raw bearer tokens.
+- **Memory session storage:** `NewMemoryStore(maxEntries)` is process-local, capacity bounded, and **loses all sessions on restart**. It cannot share sessions among multiple replicas. Implement the `Store` interface with a persistent database if you need that. Expired records are removed opportunistically, not via a timer.
+- **CSRF:** Secure/Lax cookies do not eliminate cross-site request forgery risk. Use `http.CrossOriginProtection` and/or CSRF tokens appropriately, and authenticate and authorize every sensitive operation.
+- **Rate limiting:** `ratelimit` uses `x/time/rate` per key and a bounded in-memory map. It is not a distributed limiter. The default key uses the direct TCP peer IP (`RemoteAddr`), *not* untrusted `X-Forwarded-For`. Behind a reverse proxy, supply a verified key function or limit at the proxy. Use per-account and per-IP limits where appropriate. When the store is full, new keys are denied (availability trade-off).
+- **Dependencies:** `golang.org/x/crypto/argon2` and `golang.org/x/time/rate` are official Go supplementary packages rather than parts of the standard library.
+
+
+## Retry usage
+
+```go
+err := retry.Do(ctx, retry.Options{
+    Attempts: 3,
+    Wait: retry.Exponential(100*time.Millisecond, 2*time.Second, true),
+    RetryIf: func(err error) bool {
+        return errors.Is(err, ErrTemporary)
+    },
+}, func(ctx context.Context) error {
+    return loadExternalData(ctx) // Must be safe to repeat.
+})
+```
+
+Import `example.com/utils-go/retry` (or your own module path), plus `context`, `errors` and `time` as needed.
+
+## Password example
+
+```go
+encoded, err := password.Hash("correct horse battery staple")
+if err != nil { /* handle error */ }
+
+ok, err := password.Verify("correct horse battery staple", encoded)
+if err != nil { /* handle malformed hash error */ }
+// Only log the user in when ok is true.
+
+upgrade, err := password.NeedsRehash(encoded) // call after a successful Verify
+_ = upgrade
+_ = err
+```
+
+## Session example
+
+```go
+store, err := session.NewMemoryStore(10_000)
+if err != nil { /* handle error */ }
+sessions, err := session.New(store, 7*24*time.Hour)
+if err != nil { /* handle error */ }
+
+// After verifying credentials, BEFORE writing response headers:
+err = sessions.Replace(r.Context(), w, r, user.ID)
+// On subsequent requests: record, err := sessions.Read(r.Context(), r)
+// On logout: err := sessions.Revoke(r.Context(), w, r)
+```
+
+Imports: `example.com/utils-go/password`, `example.com/utils-go/session`, and `time` as needed.
+
+## Rate limiting example
+
+```go
+limiter, err := ratelimit.New(ratelimit.Config{
+    Rate: rate.Every(6*time.Second), // Average: 10 requests/minute per key
+    Burst: 5,
+    MaxEntries: 10_000,
+    IdleTTL: 15*time.Minute,
+    // Key defaults to direct TCP peer IP. Set Key explicitly after trusted proxy auth.
+})
+if err != nil { /* handle error */ }
+
+// Apply only to routes needing this limit, e.g. login or password reset.
+http.Handle("/login", limiter.Middleware(loginHandler))
+```
+
+Imports: `example.com/utils-go/ratelimit`, `golang.org/x/time/rate`, `time`, `net/http` as needed.
+
+## Security limitations
+
+These packages do **not** make a complete authentication system. Account registration/login, password reset, email verification, DB migrations, authorization, CSRF integration, account lockout strategies, secure logging, and abuse monitoring remain application responsibilities. For production authentication, evaluate a maintained authentication/session solution as well. Argon2id hashing allocates about 19 MiB per concurrent operation; control concurrent login attempts and benchmark cost on the deployment hardware.
 
 ## Deliberately excluded
 
-- Generic retry, cache, circuit breaker, distributed locks, event buses and worker pools.
+- Generic cache, circuit breaker, distributed locks, event buses and worker pools.
 - Wrappers around `maps`, `slices`, `time`, `slog`, `crypto/rand`, `database/sql`, `http.ServeMux` or native CSRF origin protection.
 - View/templates because a JSON API and server-rendered HTML app need different approaches.
 
 ## Verification
 
-The tests are included. Run with Go 1.27.5+ for the actual `encoding/json/v2` implementation. If Go 1.27 isn't available, a temporary Go 1.23 compatibility check can exercise other packages, but **does not validate the JSON v2 runtime behavior**.
+Tests for all packages are included. Run them with Go 1.27.5+ for the real `encoding/json/v2`, Argon2id and rate-limiter integrations. A local Go 1.23 compatibility run can exercise isolated packages but **does not validate the full Go 1.27.5 module**.
