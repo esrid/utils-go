@@ -8,7 +8,7 @@ This intentionally **does not try to build a web framework**. It contains nine f
 
 | Package | Responsibility | Why it is useful |
 | --- | --- | --- |
-| `httpx` | Bounded, strict request JSON decoding; JSON responses; RFC 9457 problem details | HTTP error and request conventions that `net/http` does not choose for you |
+| `httpx` | Bounded, strict request JSON and form decoding; JSON responses; RFC 9457 problem details | HTTP error and request conventions that `net/http` does not choose for you |
 | `config` | Load a flat typed struct from environment variables, with defaults, required fields and a validation hook | Startup mistakes should fail fast |
 | `pagination` | Validate `limit` and `offset` with maximum limits | Avoid subtle mistakes in list endpoints |
 | `headers` | Consistent browser security headers, opt-in CSP and HSTS | Simple security defaults without pretending to solve authentication |
@@ -35,6 +35,7 @@ Or move the packages into your app's `internal/` directory, which I'd recommend 
 
 - **JSON v2:** Uses `encoding/json/v2`'s stable Go 1.27 API, including `RejectUnknownMembers`. JSON request bodies default to 1 MiB maximum. Decoder rejects unknown fields, duplicate JSON keys and multiple top-level JSON values, and a top-level `null`. Change the limit per handler.
 - **Request errors:** `httpx.RequestError.Message` is safe to display. `Cause` is for logging; do **not** expose internal parsing or database errors to clients.
+- **Form bodies** – `form, err := httpx.ReadForm(w, r, 0)` reads up to 1 MiB of URL-encoded fields and excludes query parameters. After checking `err`, use `form.Get("name")` for the first value or `form["tag"]` for all values.
 - **Request validation:** `{}` decodes to a zero value, so implement `Validate() error` on your payload to require fields. `ReadJSON` calls it and returns a 422; return a `*httpx.RequestError` from it to choose the client-facing message.
 - **Output errors:** `WriteJSON` serializes before committing the status. Any failure when writing to the client after headers are sent cannot be retracted.
 - **Config:** Supports only *flat* exported fields with `env`, `default`, `required` tags. It intentionally does not load `.env` files, expand environment variables, handle nested structs, or connect to a secret manager. `Validate() error` is called when implemented on `*T`. An empty variable (`PORT=`) counts as unset, so you cannot override a default with an empty string. All invalid fields are reported at once, without their values.

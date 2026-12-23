@@ -1,4 +1,4 @@
-// Package httpx provides small HTTP/JSON boundary helpers for APIs.
+// Package httpx provides small HTTP boundary helpers for JSON and form requests.
 // It intentionally uses encoding/json/v2 (Go 1.27+).
 package httpx
 
@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -43,21 +42,9 @@ func ReadJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T,
 	if err != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
 		return result, &RequestError{Status: http.StatusUnsupportedMediaType, Message: "Content-Type must be application/json"}
 	}
-	if r.Body == nil {
-		return result, &RequestError{Status: http.StatusBadRequest, Message: "request body is empty"}
-	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxBodyBytes
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	defer r.Body.Close()
-
-	body, err := io.ReadAll(r.Body)
+	body, err := readBody(w, r, maxBytes)
 	if err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return result, &RequestError{Status: http.StatusRequestEntityTooLarge, Message: "request body too large", Cause: err}
-		}
-		return result, &RequestError{Status: http.StatusBadRequest, Message: "could not read request body", Cause: err}
+		return result, err
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
 		return result, &RequestError{Status: http.StatusBadRequest, Message: "request body must not be null"}
@@ -65,16 +52,23 @@ func ReadJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T,
 	if err := json.Unmarshal(body, &result, json.RejectUnknownMembers(true)); err != nil {
 		return result, &RequestError{Status: http.StatusBadRequest, Message: "invalid JSON request body", Cause: err}
 	}
-	if err := validate(&result); err != nil {
-		if requestError, ok := errors.AsType[*RequestError](err); ok {
-			return result, requestError
-		}
-		return result, &RequestError{Status: http.StatusUnprocessableEntity, Message: "request validation failed", Cause: err}
-	}
-	return result, nil
+	return result, validate(&result)
 }
 
+// validate runs the Validate method of T or *T, if any, and turns a failure
+// into a *RequestError.
 func validate[T any](value *T) error {
+	err := callValidate(value)
+	if err == nil {
+		return nil
+	}
+	if requestError, ok := errors.AsType[*RequestError](err); ok {
+		return requestError
+	}
+	return &RequestError{Status: http.StatusUnprocessableEntity, Message: "request validation failed", Cause: err}
+}
+
+func callValidate[T any](value *T) error {
 	if v, ok := any(value).(validator); ok {
 		return v.Validate()
 	}
