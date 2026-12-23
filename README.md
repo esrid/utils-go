@@ -11,6 +11,7 @@ This intentionally **does not try to build a web framework**. It contains nine f
 | `httpx` | Bounded, strict request JSON and form decoding; JSON responses; RFC 9457 problem details; server with timeouts and clean shutdown | HTTP error and request conventions that `net/http` does not choose for you |
 | `config` | Load a flat typed struct from environment variables, with defaults, required fields and a validation hook | Startup mistakes should fail fast |
 | `pagination` | Validate `limit` and `offset` with maximum limits | Avoid subtle mistakes in list endpoints |
+| `views` | `html/template` pages with layouts and partials, buffered rendering, fragments, and static files with content-hashed URLs | `html/template` leaves loading, layout and caching conventions to you |
 | `headers` | Consistent browser security headers, opt-in CSP and HSTS | Simple security defaults without pretending to solve authentication |
 | `retry` | Context-aware retries with capped exponential backoff and optional full jitter | Handle transient failures in safe-to-repeat operations |
 | `jobs` | Bounded worker pool with optional periodic tasks | Limit concurrent work and detect a full queue |
@@ -51,6 +52,44 @@ Or move the packages into your app's `internal/` directory, which I'd recommend 
 - **Rate limiting:** `ratelimit` uses `x/time/rate` per key and a bounded in-memory map. It is not a distributed limiter. The default key uses the direct TCP peer IP (`RemoteAddr`), *not* untrusted `X-Forwarded-For`. Behind a reverse proxy, supply a verified key function or limit at the proxy. Use per-account and per-IP limits where appropriate. When the store is full, new keys are denied (availability trade-off).
 - **Dependencies:** `golang.org/x/crypto/argon2` and `golang.org/x/time/rate` are official Go supplementary packages rather than parts of the standard library.
 
+
+## Views usage
+
+Every `.html` file under `pages/` is a page. All other files (layouts, partials) are shared by every page. Names are paths without `.html`.
+
+```go
+v, err := views.New(views.Options{
+    Templates: templates, // fs.FS: layout.html, partials/card.html, pages/home.html
+    Static:    static,    // fs.FS: style.css
+    Reload:    cfg.Dev,   // with os.DirFS, in development only
+})
+if err != nil { /* a template is broken */ }
+
+mux.Handle("GET /static/", v.Static())
+mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+    if err := v.Render(w, http.StatusOK, "home", data); err != nil {
+        slog.Error("render", "err", err)
+        http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+    }
+})
+```
+
+```html
+<!-- layout.html -->
+<link rel="stylesheet" href="{{asset "style.css"}}">
+<main>{{block "main" .}}{{end}}</main>
+
+<!-- pages/home.html -->
+{{template "layout" .}}
+{{define "main"}}{{template "partials/card" dict "Title" .Name "Open" true}}{{end}}
+```
+
+- `RenderBlock` sends one block of a page (useful with htmx), `RenderError` falls back to plain text if the error page fails, and `Execute` writes to any `io.Writer`.
+- `New` finds syntax errors, missing partials and unsafe HTML. Mistyped fields only fail with real data: render every page once in your tests, and check that the output does not contain `ZgotmplZ` (a blocked URL or CSS value).
+- A missing map key is an error. Prefer structs for page data; for optional keys use `{{with index .Errors "email"}}`.
+- An empty `{{define "x"}}{{end}}` does not replace a layout's default block; this is how Go templates work.
+- Pass request values (CSP nonce, signed-in user) in the page data. There is no `safeHTML` function on purpose.
+- URLs inside CSS files are not rewritten. They still work, and browsers check them with the server on each use. If a CDN caches static files, include the query string in its cache key.
 
 ## Retry usage
 
