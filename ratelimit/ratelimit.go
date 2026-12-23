@@ -108,10 +108,7 @@ func (l *Limiter) pruneLocked(now time.Time) int {
 func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !l.Allow(l.cfg.Key(r)) {
-			seconds := math.Ceil(1.0 / float64(l.cfg.Rate))
-			if seconds < 1 {
-				seconds = 1
-			}
+			seconds := max(1, math.Ceil(1.0/float64(l.cfg.Rate)))
 			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
 			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 			return

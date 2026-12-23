@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 )
@@ -19,11 +20,7 @@ func WriteProblem(w http.ResponseWriter, p Problem) error {
 	if p.Status < 400 || p.Status > 599 {
 		return fmt.Errorf("httpx: invalid problem status %d", p.Status)
 	}
-	if p.Type == "" {
-		p.Type = "about:blank"
-	}
-	if p.Title == "" {
-		p.Title = http.StatusText(p.Status)
-	}
+	p.Type = cmp.Or(p.Type, "about:blank")
+	p.Title = cmp.Or(p.Title, http.StatusText(p.Status))
 	return writeJSON(w, p.Status, "application/problem+json", p)
 }

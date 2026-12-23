@@ -9,7 +9,7 @@ import (
 
 func TestDoEventuallySucceeds(t *testing.T) {
 	calls := 0
-	err := Do(context.Background(), Options{Attempts: 3}, func(context.Context) error {
+	err := Do(t.Context(), Options{Attempts: 3}, func(context.Context) error {
 		calls++
 		if calls < 3 {
 			return errors.New("temporary")
@@ -24,7 +24,7 @@ func TestDoEventuallySucceeds(t *testing.T) {
 func TestDoStopsOnRejectedError(t *testing.T) {
 	fatal := errors.New("fatal")
 	calls := 0
-	err := Do(context.Background(), Options{
+	err := Do(t.Context(), Options{
 		Attempts: 5,
 		RetryIf: func(err error) bool {
 			return !errors.Is(err, fatal)
@@ -42,7 +42,7 @@ func TestDoDoesNotRetryContextError(t *testing.T) {
 	for _, contextErr := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(contextErr.Error(), func(t *testing.T) {
 			calls := 0
-			err := Do(context.Background(), Options{Attempts: 5}, func(context.Context) error {
+			err := Do(t.Context(), Options{Attempts: 5}, func(context.Context) error {
 				calls++
 				return contextErr
 			})
@@ -54,7 +54,7 @@ func TestDoDoesNotRetryContextError(t *testing.T) {
 }
 
 func TestDoCanceledBeforeFirstAttempt(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err := Do(ctx, Options{Attempts: 3}, func(context.Context) error {
 		t.Fatal("should not invoke fn")
@@ -66,7 +66,7 @@ func TestDoCanceledBeforeFirstAttempt(t *testing.T) {
 }
 
 func TestDoCancellationDuringWait(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	calls := 0
 	err := Do(ctx, Options{
@@ -83,10 +83,10 @@ func TestDoCancellationDuringWait(t *testing.T) {
 }
 
 func TestDoBadOptions(t *testing.T) {
-	if err := Do(context.Background(), Options{}, func(context.Context) error { return nil }); err == nil {
+	if err := Do(t.Context(), Options{}, func(context.Context) error { return nil }); err == nil {
 		t.Fatal("expected invalid Attempts error")
 	}
-	if err := Do(context.Background(), Options{Attempts: 1}, nil); err == nil {
+	if err := Do(t.Context(), Options{Attempts: 1}, nil); err == nil {
 		t.Fatal("expected nil fn error")
 	}
 }
@@ -105,7 +105,7 @@ func TestExponentialCaps(t *testing.T) {
 
 func TestExponentialJitterBounds(t *testing.T) {
 	wait := Exponential(time.Millisecond, time.Second, true)
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		got := wait(1)
 		if got < 0 || got >= time.Millisecond {
 			t.Fatalf("got %v outside [0, 1ms)", got)

@@ -56,8 +56,7 @@ func main() {
 	mux.HandleFunc("POST /echo", func(w http.ResponseWriter, r *http.Request) {
 		payload, err := httpx.ReadJSON[Message](w, r, 64<<10)
 		if err != nil {
-			var requestError *httpx.RequestError
-			if errors.As(err, &requestError) {
+			if requestError, ok := errors.AsType[*httpx.RequestError](err); ok {
 				writeProblem(w, requestError.Status, requestError.Message)
 			} else {
 				writeProblem(w, http.StatusInternalServerError, "internal error")
