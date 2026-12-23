@@ -27,15 +27,13 @@ func TestReadJSON(t *testing.T) {
 	})
 	t.Run("unknown field rejected", func(t *testing.T) {
 		_, err := ReadJSON[userPayload](httptest.NewRecorder(), newJSONRequest(`{"name":"Alice","extra":1}`), 1024)
-		var input *RequestError
-		if !errors.As(err, &input) || input.Status != 400 {
+		if input, ok := errors.AsType[*RequestError](err); !ok || input.Status != 400 {
 			t.Fatalf("got %v", err)
 		}
 	})
 	t.Run("duplicate key rejected", func(t *testing.T) {
 		_, err := ReadJSON[userPayload](httptest.NewRecorder(), newJSONRequest(`{"name":"A","name":"B"}`), 1024)
-		var input *RequestError
-		if !errors.As(err, &input) || input.Status != 400 {
+		if input, ok := errors.AsType[*RequestError](err); !ok || input.Status != 400 {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -47,8 +45,7 @@ func TestReadJSON(t *testing.T) {
 	})
 	t.Run("oversize rejected", func(t *testing.T) {
 		_, err := ReadJSON[userPayload](httptest.NewRecorder(), newJSONRequest(`{"name":"something long"}`), 12)
-		var input *RequestError
-		if !errors.As(err, &input) || input.Status != 413 {
+		if input, ok := errors.AsType[*RequestError](err); !ok || input.Status != 413 {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -56,8 +53,7 @@ func TestReadJSON(t *testing.T) {
 		r := newJSONRequest(`{}`)
 		r.Header.Set("Content-Type", "text/plain")
 		_, err := ReadJSON[userPayload](httptest.NewRecorder(), r, 1024)
-		var input *RequestError
-		if !errors.As(err, &input) || input.Status != 415 {
+		if input, ok := errors.AsType[*RequestError](err); !ok || input.Status != 415 {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -98,8 +94,7 @@ func TestWriteProblem(t *testing.T) {
 func TestReadJSONRejectsNull(t *testing.T) {
 	for _, body := range []string{"null", " null\n"} {
 		_, err := ReadJSON[userPayload](httptest.NewRecorder(), newJSONRequest(body), 1024)
-		var input *RequestError
-		if !errors.As(err, &input) || input.Status != 400 {
+		if input, ok := errors.AsType[*RequestError](err); !ok || input.Status != 400 {
 			t.Fatalf("%q: got %v", body, err)
 		}
 	}
@@ -133,15 +128,16 @@ func TestReadJSONValidate(t *testing.T) {
 	if err := read(`{"name":"Alice"}`); err != nil {
 		t.Fatal(err)
 	}
-	var input *RequestError
 	err := read(`{}`)
-	if !errors.As(err, &input) || input.Status != 422 || !errors.Is(err, errNameRequired) {
+	input, ok := errors.AsType[*RequestError](err)
+	if !ok || input.Status != 422 || !errors.Is(err, errNameRequired) {
 		t.Fatalf("got %v", err)
 	}
 	if strings.Contains(input.Message, "internal detail") {
 		t.Fatal("validation cause exposed in Message")
 	}
-	if err := read(`{"name":"taken"}`); !errors.As(err, &input) || input.Status != 409 {
+	err = read(`{"name":"taken"}`)
+	if input, ok := errors.AsType[*RequestError](err); !ok || input.Status != 409 {
 		t.Fatalf("got %v", err)
 	}
 }

@@ -54,8 +54,7 @@ func ReadJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T,
 
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return result, &RequestError{Status: http.StatusRequestEntityTooLarge, Message: "request body too large", Cause: err}
 		}
 		return result, &RequestError{Status: http.StatusBadRequest, Message: "could not read request body", Cause: err}
@@ -67,8 +66,7 @@ func ReadJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T,
 		return result, &RequestError{Status: http.StatusBadRequest, Message: "invalid JSON request body", Cause: err}
 	}
 	if err := validate(&result); err != nil {
-		var requestError *RequestError
-		if errors.As(err, &requestError) {
+		if requestError, ok := errors.AsType[*RequestError](err); ok {
 			return result, requestError
 		}
 		return result, &RequestError{Status: http.StatusUnprocessableEntity, Message: "request validation failed", Cause: err}
