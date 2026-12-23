@@ -4,8 +4,16 @@ package headers
 
 import "net/http"
 
+// StaticCSP is a strict Content-Security-Policy for server-rendered sites with
+// no JavaScript and no HTML forms: only same-origin images, stylesheets and
+// fonts load, and other sites cannot frame the page. Write your own policy if
+// you need anything more.
+const StaticCSP = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; " +
+	"form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+
 type Options struct {
 	// ContentSecurityPolicy must be designed for your actual scripts/assets.
+	// StaticCSP suits sites without JavaScript or forms. Empty sends no policy.
 	ContentSecurityPolicy string
 	// EnableHSTS requires HTTPS for your entire origin (including behind a
 	// correctly configured TLS-terminating reverse proxy).
