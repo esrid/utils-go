@@ -4,10 +4,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
-	"time"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/esrid/utils-go/config"
 	"github.com/esrid/utils-go/headers"
@@ -73,16 +76,12 @@ func main() {
 	// state-changing routes. Review its assumptions for your deployment.
 	handler = http.NewCrossOriginProtection().Handler(handler)
 
-	server := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second, // includes the body: stops slow uploads
-		WriteTimeout:      30 * time.Second, // raise or remove for streaming
-		IdleTimeout:       60 * time.Second,
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	log.Printf("listening on %s", cfg.Addr)
-	log.Fatal(server.ListenAndServe())
+	if err := httpx.Serve(ctx, cfg.Addr, handler); err != nil {
+		log.Fatal(err)
+	}
 }
 
 func writeProblem(w http.ResponseWriter, status int, detail string) {
