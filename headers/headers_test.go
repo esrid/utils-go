@@ -22,3 +22,35 @@ func TestBrowser(t *testing.T) {
 		t.Fatal("HSTS should be opt-in")
 	}
 }
+
+func TestBrowserPolicies(t *testing.T) {
+	for name, tc := range map[string]struct {
+		options Options
+		want    map[string]string
+	}{
+		"defaults": {Options{}, map[string]string{
+			"Permissions-Policy":           "camera=(), microphone=(), geolocation=()",
+			"Cross-Origin-Opener-Policy":   "same-origin",
+			"Cross-Origin-Resource-Policy": "same-origin",
+		}},
+		"overrides": {Options{
+			PermissionsPolicy:         "camera=(self)",
+			CrossOriginOpenerPolicy:   "same-origin-allow-popups",
+			CrossOriginResourcePolicy: "cross-origin",
+		}, map[string]string{
+			"Permissions-Policy":           "camera=(self)",
+			"Cross-Origin-Opener-Policy":   "same-origin-allow-popups",
+			"Cross-Origin-Resource-Policy": "cross-origin",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			Browser(tc.options)(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+			for header, want := range tc.want {
+				if got := w.Header().Get(header); got != want {
+					t.Errorf("%s = %q, want %q", header, got, want)
+				}
+			}
+		})
+	}
+}

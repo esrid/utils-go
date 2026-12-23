@@ -16,7 +16,7 @@ func TestMiddlewareAndPeerKey(t *testing.T) {
 	}
 	hits := 0
 	handler := l.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; w.WriteHeader(204) }))
-	for n := 0; n < 2; n++ {
+	for n := range 2 {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = "192.0.2.1:1234"
 		r.Header.Set("X-Forwarded-For", "198.51.100.55")

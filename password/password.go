@@ -86,13 +86,18 @@ func parse(encoded string) (parameters, []byte, []byte, error) {
 	}
 	var p parameters
 	costs := strings.Split(parts[3], ",")
-	if len(costs) != 3 || !strings.HasPrefix(costs[0], "m=") ||
-		!strings.HasPrefix(costs[1], "t=") || !strings.HasPrefix(costs[2], "p=") {
+	if len(costs) != 3 {
 		return parameters{}, nil, nil, ErrInvalidHash
 	}
-	m, e1 := strconv.ParseUint(strings.TrimPrefix(costs[0], "m="), 10, 32)
-	t, e2 := strconv.ParseUint(strings.TrimPrefix(costs[1], "t="), 10, 32)
-	threads, e3 := strconv.ParseUint(strings.TrimPrefix(costs[2], "p="), 10, 8)
+	mCost, okM := strings.CutPrefix(costs[0], "m=")
+	tCost, okT := strings.CutPrefix(costs[1], "t=")
+	pCost, okP := strings.CutPrefix(costs[2], "p=")
+	if !okM || !okT || !okP {
+		return parameters{}, nil, nil, ErrInvalidHash
+	}
+	m, e1 := strconv.ParseUint(mCost, 10, 32)
+	t, e2 := strconv.ParseUint(tCost, 10, 32)
+	threads, e3 := strconv.ParseUint(pCost, 10, 8)
 	if e1 != nil || e2 != nil || e3 != nil || m < 8*threads ||
 		m < 8 || m > 256*1024 || t < 1 || t > 10 || threads < 1 || threads > 8 {
 		return parameters{}, nil, nil, ErrInvalidHash

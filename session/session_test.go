@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestSessionLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store, err := NewMemoryStore(2)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +46,7 @@ func TestSessionLifecycle(t *testing.T) {
 }
 
 func TestSessionRotationAndCapacity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	store, _ := NewMemoryStore(1)
 	mgr, _ := New(store, time.Hour)
 	a := httptest.NewRecorder()
@@ -79,17 +78,17 @@ func TestExpiredAndMalformed(t *testing.T) {
 	mgr, _ := New(store, time.Hour)
 	r := httptest.NewRequest("GET", "https://example.test/", nil)
 	r.AddCookie(&http.Cookie{Name: CookieName, Value: "not-a-session"})
-	if _, err := mgr.Read(context.Background(), r); !errors.Is(err, ErrNoSession) {
+	if _, err := mgr.Read(t.Context(), r); !errors.Is(err, ErrNoSession) {
 		t.Fatal(err)
 	}
 	key := [32]byte{42}
-	if err := store.Put(context.Background(), key, Record{UserID: "alice", ExpiresAt: time.Now().Add(time.Second)}); err != nil {
+	if err := store.Put(t.Context(), key, Record{UserID: "alice", ExpiresAt: time.Now().Add(time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 	store.mu.Lock()
 	store.records[key] = Record{UserID: "alice", ExpiresAt: time.Now().Add(-time.Second)}
 	store.mu.Unlock()
-	if _, ok, err := store.Get(context.Background(), key); err != nil || ok {
+	if _, ok, err := store.Get(t.Context(), key); err != nil || ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 }

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding"
 	"errors"
 	"fmt"
@@ -34,7 +35,7 @@ func Load[T any]() (T, error) {
 	}
 	typ := v.Type()
 	var errs []error
-	for i := 0; i < v.NumField(); i++ {
+	for i := range v.NumField() {
 		field := typ.Field(i)
 		name := field.Tag.Get("env")
 		if name == "" || name == "-" {
@@ -49,9 +50,7 @@ func Load[T any]() (T, error) {
 			errs = append(errs, fmt.Errorf("config: %s is required", name))
 			continue
 		}
-		if value == "" {
-			value = field.Tag.Get("default")
-		}
+		value = cmp.Or(value, field.Tag.Get("default"))
 		if value == "" {
 			continue
 		}

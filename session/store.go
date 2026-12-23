@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"time"
 )
@@ -49,11 +50,7 @@ func (s *MemoryStore) Put(ctx context.Context, key [32]byte, record Record) erro
 	defer s.mu.Unlock()
 	if _, found := s.records[key]; !found && len(s.records) >= s.max {
 		now := time.Now()
-		for k, v := range s.records {
-			if !now.Before(v.ExpiresAt) {
-				delete(s.records, k)
-			}
-		}
+		maps.DeleteFunc(s.records, func(_ [32]byte, r Record) bool { return !now.Before(r.ExpiresAt) })
 		if len(s.records) >= s.max {
 			return ErrStoreFull
 		}
