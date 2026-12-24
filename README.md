@@ -106,7 +106,7 @@ A capitalized file under `components/` is also a tag, usable in every page, layo
 - `New` rejects unknown components, missing or unknown attributes, and tags that do not nest. An attribute tested with `{{if .badge}}` or `{{with .badge}}`, or with a default as in `{{or .size "md"}}`, is optional. `{{if .user.Name}}` does not make `user` optional; test `.user` first.
 - A component has at most one `<slot/>`, which cannot be inside `{{if}}` or `{{range}}`, and a variable cannot be used on both sides of it. Without a slot, write `<Icon name="x"/>`.
 - Attribute names are template fields, so they cannot contain `-`: use `label`, not `aria-label`.
-- If a component wraps its own `<slot/>` in another component, the values it passes are evaluated twice. All others are evaluated once.
+- Attribute values are evaluated once per tag. `New` also checks components that no page uses.
 - Without capitalized files under `components/`, templates are not changed at all.
 
 ### Notes

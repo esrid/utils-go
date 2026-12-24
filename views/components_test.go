@@ -1,8 +1,11 @@
 package views
 
 import (
+	"io"
 	"maps"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -179,13 +182,16 @@ func TestNoComponents(t *testing.T) {
 	}
 }
 
+// hugeLoop matches {{range 1000000000}}, which would only stall the fuzzer.
+var hugeLoop = regexp.MustCompile(`range[^}]*[0-9\'][^}]*\}`)
+
 // Whatever the source, New must not panic, and values must stay escaped.
 func FuzzComponents(f *testing.F) {
 	for _, s := range []string{`<Card title={{.}} badge="a{{.}}">x</Card>`, `{{if .}}<Icon name='b'/>{{else}}<Box t="i">{{.}}</Box>{{end}}`, `{{/* ' */}}<!-- <Card> -->`, `{{range $i, $x := .}}<Card title="t">{{continue}}</Card>{{end}}`, `{<Card title='&copy;'>{{.}}</Card>}`} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
-		if strings.Contains(src, "evil") {
+		if strings.Contains(src, "evil") || hugeLoop.MatchString(src) {
 			return
 		}
 		got, err := renderComponents(nil, src, "<evil>")
@@ -197,4 +203,83 @@ func FuzzComponents(f *testing.F) {
 			t.Errorf("%q rendered unescaped: %s", src, got)
 		}
 	})
+}
+
+func TestAttributesSurviveTheSlot(t *testing.T) {
+	calls := 0
+	v := mustNew(t, Options{
+		Templates: files(
+			"components/Card.html", `<b>{{.title}}</b><slot/><u>{{.title}}</u>`,
+			// After the slot, the component must see only its own attributes.
+			"components/X.html", `<Card title={{next}}><Card title="{{.t}}{{next}}"><slot/></Card></Card>{{range $k, $v := .}}{{$k}}={{$v}};{{end}}`,
+			"components/Y.html", "<X t={{.t}}>\n<slot/>\n</X>",
+			"pages/p.html", `{{range .}}<Y t={{.}}><X t="in">k</X></Y>{{end}}`),
+		Funcs: map[string]any{"next": func() int { calls++; return calls }},
+	})
+	calls = 0
+	var b strings.Builder
+	if err := v.Execute(&b, "p", []string{"a", "c"}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "<b>1</b><b>a2</b>\n<b>3</b><b>in4</b>k<u>in4</u><u>3</u>t=in;\n<u>a2</u><u>1</u>t=a;" +
+		"<b>5</b><b>c6</b>\n<b>7</b><b>in8</b>k<u>in8</u><u>7</u>t=in;\n<u>c6</u><u>5</u>t=c;"
+	if b.String() != want {
+		t.Errorf("got  %s\nwant %s", b.String(), want)
+	}
+}
+
+// Calling a component as a partial must not write to the caller's map.
+func TestSaveLeavesCallerDataAlone(t *testing.T) {
+	v := mustNew(t, Options{Templates: files(
+		"components/Card.html", `<b>{{.t}}</b><slot/>`,
+		"components/X.html", `<Card t={{.t}}><slot/></Card>`,
+		"pages/p.html", `{{template "components/X" .}}`)})
+	data := map[string]any{"t": "a"}
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			if err := v.Execute(io.Discard, "p", data); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(data) != 1 {
+		t.Errorf("caller's map changed: %v", data)
+	}
+}
+
+func TestUnusedComponentsAreChecked(t *testing.T) {
+	for src, want := range map[string]string{
+		`{{.a}}{{template "partials/nope" .}}`:       "partials/nope",
+		`<slot/>{{if .a}}{{template "nope"}}{{end}}`: "nope",
+		`<a href="{{.a}}`:                            "components/Bad",
+		`{{if .a}}<a href="{{end}}`:                  "components/Bad",
+	} {
+		_, err := renderComponents(files("components/Bad.html", src), "x", nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s\n got  %v\n want %s", src, err, want)
+		}
+	}
+	for _, src := range []string{
+		`<a href="{{.to}}"><slot/></a>`, `<p title="<slot/>">`, `<script>let x = {{.d}}</script>`,
+		`{{len .items}}`, `<Bad/>`, `<td>{{.x}}</td>`,
+	} {
+		if _, err := renderComponents(files("components/Bad.html", src), "x", nil); err != nil {
+			t.Errorf("%s: %v", src, err)
+		}
+	}
+	// The check must not run the component.
+	v, err := New(Options{
+		Templates: files("components/Bad.html", `{{boom}}<slot/>{{boom}}`, "pages/p.html", "x"),
+		Funcs:     map[string]any{"boom": func() string { t.Error("component was run"); return "" }},
+	})
+	if v == nil || err != nil {
+		t.Error(err)
+	}
+	// Components that only make sense together.
+	got, err := renderComponents(files("components/Open.html", `<a href="`, "components/Close.html", `">`), `<Open/>/x<Close/>y</a>`, nil)
+	if err != nil || got != `<a href="/x">y</a>` {
+		t.Errorf("got %s, %v", got, err)
+	}
 }

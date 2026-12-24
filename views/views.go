@@ -180,8 +180,7 @@ func (v *Views) execute(page, block string, data any) (*bytes.Buffer, error) {
 func (v *Views) load() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{"asset": v.asset, "dict": dict}
 	maps.Copy(funcs, v.options.Funcs)
-	funcs[propsFunc] = dict
-	funcs[textFunc] = text
+	maps.Copy(funcs, template.FuncMap{propsFunc: newAttributes, textFunc: text, saveFunc: save, loadFunc: load})
 	shared := template.New("").Funcs(funcs).Option("missingkey=error")
 
 	sources := map[string]string{} // template name to source
@@ -234,6 +233,11 @@ func (v *Views) load() (map[string]*template.Template, error) {
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
+	}
+	if len(components) > 0 {
+		if err := checkComponents(shared, components); err != nil {
+			return nil, err
+		}
 	}
 	if len(pageSources) == 0 {
 		return nil, errors.New("no .html files in pages/")
