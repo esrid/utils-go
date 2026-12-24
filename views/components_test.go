@@ -74,16 +74,20 @@ func TestComponentsKeepURLsSafe(t *testing.T) {
 
 func TestComponentErrors(t *testing.T) {
 	for src, want := range map[string]string{
-		"\n<Card titel=\"x\">a</Card>":                    `pages/p:2: <Card> has no attribute "titel" (it has: badge, title)`,
-		`<Card>a</Card>`:                                  `<Card> needs attribute "title"`,
-		`<Card title="x" title="y"/>`:                     "repeated",
-		`<Card title="x">a`:                               "<Card> is never closed",
-		`<Crad title="x">a</Crad>`:                        "no component <Crad>",
-		`<Card title="x"><Box t="i"></Card>`:              "but <Box> is open",
-		`<Card title="{{if .}}a{{end}}"/>`:                `cannot contain {{if}}`,
-		`</Card>`:                                         "closes nothing",
-		`<Card title=x/>`:                                 "malformed <Card>",
-		`<Icon name="x">a</Icon>`:                         "has no <slot/>",
+		"\n<Card titel=\"x\">a</Card>":       `pages/p:2: <Card> has no attribute "titel" (it has: badge, title)`,
+		`<Card>a</Card>`:                     `<Card> needs attribute "title"`,
+		`<Card title="x" title="y"/>`:        "repeated",
+		`<Card title="x">a`:                  "<Card> is never closed",
+		`<Crad title="x">a</Crad>`:           "no component <Crad>",
+		`<Card title="x"><Box t="i"></Card>`: "but <Box> is open",
+		`<Card title="{{if .}}a{{end}}"/>`:   `cannot contain {{if}}`,
+		`{{range .}}<Card title="a">{{if .}}{{continue}}{{end}}</Card>{{end}}`: "{{continue}} would leave <Card> open",
+		`{{range .}}<Card title="a">{{break}}</Card>{{end}}`:                   "{{break}} would leave <Card> open",
+		`<Icon aria-label="x" name="a"/>`:                                      `cannot contain "-"`,
+		"<Icon name={{printf\n\"a\"}}/>\n{{nope}}":                             "pages/p:3",
+		`</Card>`:                 "closes nothing",
+		`<Card title=x/>`:         "malformed <Card>",
+		`<Icon name="x">a</Icon>`: "has no <slot/>",
 		`{{if .}}<Card title="a">{{end}}x</Card>`:         "must be closed before {{end}}",
 		`{{if .}}<Card title="a">x{{else}}</Card>{{end}}`: "must be closed before {{else}}",
 		`<Card title="a">{{if .}}</Card>{{end}}`:          "inside {{if}}",
@@ -111,6 +115,59 @@ func TestComponentErrors(t *testing.T) {
 	}
 }
 
+func TestComponentRegressions(t *testing.T) {
+	name, calls := "ptr", 0
+	data := struct {
+		Ptr  *string
+		Nil  any
+		Kids []string
+	}{&name, nil, []string{"a", "b"}}
+	for _, tc := range []struct{ page, component, want string }{
+		{`{<Icon name="a"/>}`, "", `{<svg data-n="a"></svg>}`},
+		{`<Icon name="hi {{.Ptr}}{{.Nil}}{{len .Kids}}"/>`, "", `<svg data-n="hi ptr2"></svg>`},
+		{`<Icon name="/a?x=1&copy=2&amp;y"/>`, "", `<svg data-n="/a?x=1&amp;copy=2&amp;y"></svg>`},
+		{`<Card title={{next}}>x</Card>`, "", `<b>1</b>x<u>1</u>`},
+		{`{{$x := "a"}}<Card title={{$x}}>{{$x = "b"}}</Card>`, "", `<b>a</b><u>a</u>`},
+		{`<Card title="t">{{range .Kids}}{{.}}{{continue}}{{end}}</Card>`, "", `<b>t</b>ab<u>t</u>`},
+		{"<Icon name={{-\n.Ptr\n-}}/>", "", `<svg data-n="ptr"></svg>`},
+		{"{{-\n/* it's <Nope> */\n-}}ok", "", `ok`},
+		{`<X/>`, `{{or .size "md"}}{{if and (not .a) (ne .b "c")}}y{{end}}`, `mdy`},
+		{`<X prénom="z"/>`, `{{.prénom}}`, `z`},
+		{`<X t="q">k</X>`, `<Card title={{.t}}><Card title="in"><slot/></Card></Card>`, `<b>q</b><b>in</b>k<u>in</u><u>q</u>`},
+	} {
+		calls = 0
+		fsys := files(
+			"components/Card.html", `<b>{{.title}}</b><slot/><u>{{.title}}</u>`,
+			"components/Card/end.html", `clash`,
+			"components/Icon.html", `<svg data-n="{{.name}}"></svg>`,
+			"components/X.html", tc.component,
+			"pages/p.html", tc.page)
+		v, err := New(Options{Templates: fsys, Funcs: map[string]any{"next": func() int { calls++; return calls }}})
+		if err != nil {
+			t.Errorf("%s: %v", tc.page, err)
+			continue
+		}
+		calls = 0
+		var b strings.Builder
+		if err := v.Execute(&b, "p", data); err != nil || b.String() != tc.want {
+			t.Errorf("%s\n got  %s\n want %s\n err  %v", tc.page, b.String(), tc.want, err)
+		}
+	}
+	for _, name := range []string{"Nav-Bar", "Nav_Bar", "Étape"} {
+		got, err := renderComponents(files("components/"+name+".html", "e"), "<"+name+"/>", nil)
+		if err != nil || got != "e" {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+	// An attribute that would fail on nil is required.
+	for _, src := range []string{`{{if .u.Name}}a{{end}}`, `{{if gt (len .u) 0}}a{{end}}`, `{{if .u | len}}a{{end}}`} {
+		_, err := renderComponents(files("components/X.html", src), `<X/>`, nil)
+		if err == nil || !strings.Contains(err.Error(), `needs attribute "u"`) {
+			t.Errorf("%s: %v", src, err)
+		}
+	}
+}
+
 // Sites that do not use components must keep working unchanged.
 func TestNoComponents(t *testing.T) {
 	v := mustNew(t, Options{Templates: files(
@@ -124,7 +181,7 @@ func TestNoComponents(t *testing.T) {
 
 // Whatever the source, New must not panic, and values must stay escaped.
 func FuzzComponents(f *testing.F) {
-	for _, s := range []string{`<Card title={{.}} badge="a{{.}}">x</Card>`, `{{if .}}<Icon name='b'/>{{else}}<Box t="i">{{.}}</Box>{{end}}`, `{{/* ' */}}<!-- <Card> -->`} {
+	for _, s := range []string{`<Card title={{.}} badge="a{{.}}">x</Card>`, `{{if .}}<Icon name='b'/>{{else}}<Box t="i">{{.}}</Box>{{end}}`, `{{/* ' */}}<!-- <Card> -->`, `{{range $i, $x := .}}<Card title="t">{{continue}}</Card>{{end}}`, `{<Card title='&copy;'>{{.}}</Card>}`} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
@@ -132,6 +189,10 @@ func FuzzComponents(f *testing.F) {
 			return
 		}
 		got, err := renderComponents(nil, src, "<evil>")
+		if err == nil && !strings.Contains(src, "b") && !strings.Contains(src, "u") &&
+			strings.Count(got, "<b>") != strings.Count(got, "<u>") {
+			t.Errorf("%q rendered unbalanced: %s", src, got)
+		}
 		if err == nil && strings.Contains(got, "<evil>") {
 			t.Errorf("%q rendered unescaped: %s", src, got)
 		}

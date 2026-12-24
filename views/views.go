@@ -25,8 +25,8 @@
 //	pages/home.html        <Card title={{.Name}}><p>Hello</p></Card>
 //
 // New reports unknown components, missing or unknown attributes, and tags that
-// do not nest. An attribute that the component tests with {{if .x}} or
-// {{with .x}} is optional.
+// do not nest. An attribute is optional if the component tests it with
+// {{if .x}} or {{with .x}}, or gives a default with {{or .x "md"}}.
 package views
 
 import (
@@ -181,6 +181,7 @@ func (v *Views) load() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{"asset": v.asset, "dict": dict}
 	maps.Copy(funcs, v.options.Funcs)
 	funcs[propsFunc] = dict
+	funcs[textFunc] = text
 	shared := template.New("").Funcs(funcs).Option("missingkey=error")
 
 	sources := map[string]string{} // template name to source

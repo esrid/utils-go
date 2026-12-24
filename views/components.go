@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,7 +19,8 @@ import (
 // done by html/template.
 //
 // A component becomes two templates: "components/Card" for the part before
-// <slot/> and "components/Card/end" for the part after it.
+// <slot/> and "components/Card//end" for the part after it. No file can have
+// the second name, because io/fs does not allow "//".
 
 // component is a file such as components/Card.html.
 type component struct {
@@ -29,22 +31,27 @@ type component struct {
 }
 
 const (
-	action = "\\{\\{(?:- )?/\\*(?s:.*?)\\*/(?: -)?\\}\\}" + // comment
+	action = "\\{\\{(?:-\\s)?/\\*(?s:.*?)\\*/(?:\\s-)?\\}\\}" + // comment
 		"|\\{\\{(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`[^`]*`|[^\"'`])*?\\}\\}"
-	// propsFunc is separate from dict, which Options.Funcs may replace.
+	endSuffix = "//end"
+	// These are separate from dict and print, which Options.Funcs may replace.
 	propsFunc = "_props"
+	textFunc  = "_text"
 )
 
 var (
-	componentName = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	componentName = regexp.MustCompile(`^\p{Lu}[\p{L}\p{M}\p{Nd}_-]*$`)
 	// Comments, scripts and styles match first, so tags in them are left alone.
 	tokenPattern = regexp.MustCompile(`<!--(?s:.*?)-->|<(?i:script)[\s>](?s:.*?)</(?i:script)|<(?i:style)[\s>](?s:.*?)</(?i:style)` +
-		`|(` + action + `)|(<slot\s*/>)|<(/?)([A-Z][A-Za-z0-9]*)`)
-	attrPattern = regexp.MustCompile(`^\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(` + action +
+		`|(` + action + `)|(<slot\s*/>)|<(/?)(\p{Lu}[\p{L}\p{M}\p{Nd}_-]*)`)
+	attrPattern = regexp.MustCompile(`^\s+([\p{L}_][\p{L}\p{Nd}_]*)(?:=(` + action +
 		`|"(?:` + action + `|[^"])*"|'(?:` + action + `|[^'])*'))?`)
 	tagEnd        = regexp.MustCompile(`^\s*(/?)>`)
 	actionPattern = regexp.MustCompile(action)
-	keyword       = regexp.MustCompile(`^\{\{(?:-\s)?\s*(if|range|with|block|define|else|end)\b`)
+	keyword       = regexp.MustCompile(`^\{\{(?:-\s)?\s*(if|range|with|block|define|else|end|break|continue)\b`)
+	trimMarkers   = regexp.MustCompile(`^-\s|\s-$`)
+	// Only entities with a semicolon: "&copy=1" in a URL is not a copyright sign.
+	entity = regexp.MustCompile(`&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);`)
 )
 
 // findComponents returns the components among the template names, by tag name.
@@ -104,7 +111,7 @@ func parseComponents(shared *template.Template, sources map[string]string, compo
 		if !c.slot {
 			continue
 		}
-		if _, err := shared.New(c.file + "/end").Parse(tail); err != nil {
+		if _, err := shared.New(c.file + endSuffix).Parse(tail); err != nil {
 			return err
 		}
 	}
@@ -116,7 +123,11 @@ func parseComponents(shared *template.Template, sources map[string]string, compo
 // how other components are called.
 func rewrite(name, src string, components map[string]*component, scan bool) (head, tail string, slot bool, err error) {
 	// An open tag or {{if}}. They share a stack, so that they must nest.
-	type opened struct{ tag, args string }
+	type opened struct {
+		tag  string
+		vals string // variable that holds the attributes
+		args string // expression that computes them
+	}
 	var stack []opened
 	var out strings.Builder
 	_, isComponent := components[path.Base(name)]
@@ -129,7 +140,7 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 			break
 		}
 		start := pos + m[0]
-		out.WriteString(src[pos:start])
+		text := src[pos:start]
 		token := src[start : pos+m[1]]
 		group := func(i int) string {
 			if m[2*i] < 0 {
@@ -139,6 +150,10 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 		}
 		act, slotTag, slash, tag := group(1), group(2), group(3), group(4)
 		pos += m[1]
+		if before, ok := strings.CutSuffix(text, "{"); ok && components[tag] != nil {
+			text = before + `{{"{"}}` // "{" followed by "{{template" is a syntax error
+		}
+		out.WriteString(text)
 		fail := func(format string, args ...any) (string, string, bool, error) {
 			line := 1 + strings.Count(src[:start], "\n")
 			return "", "", false, fmt.Errorf("%s:%d: %s", name, line, fmt.Sprintf(format, args...))
@@ -148,6 +163,17 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 			out.WriteString(token)
 			k := keyword.FindStringSubmatch(act)
 			if k == nil {
+				continue
+			}
+			if k[1] == "break" || k[1] == "continue" {
+				for _, o := range slices.Backward(stack) {
+					if o.tag == "{{range}}" {
+						break
+					}
+					if !strings.HasPrefix(o.tag, "{{") {
+						return fail("{{%s}} would leave <%s> open", k[1], o.tag)
+					}
+				}
 				continue
 			}
 			if k[1] != "end" && k[1] != "else" {
@@ -174,10 +200,11 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 			if slot {
 				return fail("a component can have only one <slot/>")
 			}
-			for _, o := range stack {
+			for i, o := range stack {
 				if strings.HasPrefix(o.tag, "{{") {
 					return fail("<slot/> cannot be inside %s", o.tag)
 				}
+				stack[i].vals = o.args // the variable does not exist after the slot
 			}
 			slot = true
 			head = out.String()
@@ -211,7 +238,7 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 				return fail("</%s> found, but <%s> is open", tag, top.tag)
 			}
 			stack = stack[:len(stack)-1]
-			fmt.Fprintf(&out, `{{template %q %s}}`, c.file+"/end", top.args)
+			fmt.Fprintf(&out, `{{template %q %s}}`, c.file+endSuffix, top.vals)
 			out.WriteString(newlines(end[0]))
 			pos += len(end[0])
 			continue
@@ -238,7 +265,11 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 		}
 		end := tagEnd.FindStringSubmatch(src[pos:])
 		if end == nil {
-			return fail("malformed <%s>", tag)
+			rest := strings.TrimSpace(src[pos:min(len(src), pos+20)])
+			if strings.HasPrefix(rest, "-") {
+				return fail("<%s>: attribute names cannot contain \"-\"", tag)
+			}
+			return fail("malformed <%s>: unexpected %q", tag, rest)
 		}
 		pos += len(end[0])
 
@@ -263,11 +294,18 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 			}
 		}
 		args += ")"
-		fmt.Fprintf(&out, `{{template %q %s}}`, c.file, args)
+		vals := args
+		if end[1] == "" || c.slot {
+			// Both templates must get the same values, even if computing them
+			// again would give another result.
+			vals = fmt.Sprintf("$_c%d", start)
+			fmt.Fprintf(&out, `{{%s := %s}}`, vals, args)
+		}
+		fmt.Fprintf(&out, `{{template %q %s}}`, c.file, vals)
 		if end[1] == "" {
-			stack = append(stack, opened{tag, args})
+			stack = append(stack, opened{tag, vals, args})
 		} else if c.slot {
-			fmt.Fprintf(&out, `{{template %q %s}}`, c.file+"/end", args)
+			fmt.Fprintf(&out, `{{template %q %s}}`, c.file+endSuffix, vals)
 		}
 		out.WriteString(newlines(src[start:pos]))
 	}
@@ -296,13 +334,11 @@ func argument(value string) string {
 	if len(actions) == 1 && actions[0][0] == 0 && actions[0][1] == len(value) {
 		return pipeline(value) // title="{{.Name}}" keeps the type of .Name
 	}
-	quote := func(s string) string { return strconv.Quote(html.UnescapeString(s)) }
+	quote := func(s string) string { return strconv.Quote(entity.ReplaceAllStringFunc(s, html.UnescapeString)) }
 	if len(actions) == 0 { // title="Products"
 		return quote(value)
 	}
-	// title="Hello {{.Name}}". The text between values, even empty, stops
-	// print from adding spaces.
-	args, pos := "(print", 0
+	args, pos := "("+textFunc, 0 // title="Hello {{.Name}}"
 	for _, a := range actions {
 		args += " " + quote(value[pos:a[0]]) + " " + pipeline(value[a[0]:a[1]])
 		pos = a[1]
@@ -313,10 +349,34 @@ func argument(value string) string {
 // pipeline converts {{.Name}} to (.Name).
 func pipeline(action string) string {
 	s := strings.TrimSuffix(strings.TrimPrefix(action, "{{"), "}}")
-	if strings.HasPrefix(s, "- ") {
-		s = s[2:]
+	s = strings.TrimSpace(trimMarkers.ReplaceAllString(s, ""))
+	if !strings.Contains(s, "`") {
+		s = strings.ReplaceAll(s, "\n", " ") // newlines adds them back
 	}
-	return "(" + strings.TrimSpace(strings.TrimSuffix(s, " -")) + ")"
+	return "(" + s + ")"
+}
+
+// text joins values the way html/template prints them: it follows pointers,
+// and nil is empty.
+func text(values ...any) string {
+	var b strings.Builder
+	for _, value := range values {
+		v := reflect.ValueOf(value)
+		for v.Kind() == reflect.Pointer && !v.IsNil() {
+			if _, ok := v.Interface().(fmt.Stringer); ok {
+				break
+			}
+			if _, ok := v.Interface().(error); ok {
+				break
+			}
+			v = v.Elem()
+		}
+		if !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil() {
+			continue
+		}
+		fmt.Fprint(&b, v.Interface())
+	}
+	return b.String()
 }
 
 // newlines keeps line numbers right in errors, without any output.
@@ -328,8 +388,9 @@ func newlines(s string) string {
 	return "{{/*" + strings.Repeat("\n", n) + "*/}}"
 }
 
-// attrFinder finds the attributes that a component uses. One tested by an
-// {{if .x}} or {{with .x}} is optional.
+// attrFinder finds the attributes that a component uses. One is optional if
+// the component handles its absence: {{if .x}}, {{with .x}}, {{or .x "md"}}.
+// {{if .x.Name}} and {{if gt (len .x) 0}} do not, as they fail on nil.
 type attrFinder struct {
 	used, optional map[string]bool
 	open           bool
@@ -371,17 +432,22 @@ func (a *attrFinder) visit(n parse.Node, root, test bool) {
 		branch(&n.BranchNode, false, false)
 	case *parse.PipeNode:
 		for _, cmd := range n.Cmds {
-			for _, arg := range cmd.Args {
-				a.visit(arg, root, test)
+			test = test && acceptsNil(cmd)
+		}
+		for _, cmd := range n.Cmds {
+			id, _ := cmd.Args[0].(*parse.IdentifierNode)
+			for i, arg := range cmd.Args {
+				fallback := id != nil && id.Ident == "or" && i < len(cmd.Args)-1
+				a.visit(arg, root, test || fallback)
 			}
 		}
 	case *parse.ChainNode:
-		a.visit(n.Node, root, test)
+		a.visit(n.Node, root, false)
 	case *parse.DotNode:
 		a.open = a.open || root
 	case *parse.FieldNode:
 		if root {
-			a.add(n.Ident[0], test)
+			a.add(n.Ident[0], test && len(n.Ident) == 1)
 		}
 	case *parse.VariableNode:
 		if n.Ident[0] != "$" {
@@ -391,6 +457,14 @@ func (a *attrFinder) visit(n parse.Node, root, test bool) {
 			a.open = true
 			return
 		}
-		a.add(n.Ident[1], test)
+		a.add(n.Ident[1], test && len(n.Ident) == 2)
 	}
+}
+
+// acceptsNil reports whether a condition can receive nil without failing.
+func acceptsNil(cmd *parse.CommandNode) bool {
+	if id, ok := cmd.Args[0].(*parse.IdentifierNode); ok {
+		return slices.Contains([]string{"and", "or", "not", "eq", "ne"}, id.Ident)
+	}
+	return len(cmd.Args) == 1
 }
