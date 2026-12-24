@@ -11,7 +11,7 @@ This intentionally **does not try to build a web framework**. It contains nine f
 | `httpx` | Bounded, strict request JSON and form decoding; JSON responses; RFC 9457 problem details; server with timeouts and clean shutdown | HTTP error and request conventions that `net/http` does not choose for you |
 | `config` | Load a flat typed struct from environment variables, with defaults, required fields and a validation hook | Startup mistakes should fail fast |
 | `pagination` | Validate `limit` and `offset` with maximum limits | Avoid subtle mistakes in list endpoints |
-| `views` | `html/template` pages with layouts and partials, buffered rendering, fragments, and static files with content-hashed URLs | `html/template` leaves loading, layout and caching conventions to you |
+| `views` | `html/template` pages with layouts, partials and `<Card>` components, buffered rendering, fragments, and static files with content-hashed URLs | `html/template` leaves loading, layout and caching conventions to you |
 | `headers` | Consistent browser security headers, opt-in CSP and HSTS | Simple security defaults without pretending to solve authentication |
 | `retry` | Context-aware retries with capped exponential backoff and optional full jitter | Handle transient failures in safe-to-repeat operations |
 | `jobs` | Bounded worker pool with optional periodic tasks | Limit concurrent work and detect a full queue |
@@ -83,6 +83,32 @@ mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 {{template "layout" .}}
 {{define "main"}}{{template "partials/card" dict "Title" .Name "Open" true}}{{end}}
 ```
+
+### Components
+
+A capitalized file under `components/` is also a tag, usable in every page, layout, partial and component:
+
+```html
+<!-- components/Card.html -->
+<article>
+  <h2>{{.title}}</h2>
+  {{if .badge}}<span>{{.badge}}</span>{{end}}
+  <slot/>
+</article>
+
+<!-- pages/home.html -->
+{{range .Products}}
+  <Card title={{.Name}} badge="New"><p>{{.Description}}</p></Card>
+{{end}}
+```
+
+- Values can be `title={{.Name}}`, `title="Hello {{.Name}}"`, or just `open` for `true`. The content between the tags keeps the page's own data and variables.
+- `New` rejects unknown components, missing or unknown attributes, and tags that do not nest. An attribute tested with `{{if .badge}}` or `{{with .badge}}` is optional.
+- A component has at most one `<slot/>`, which cannot be inside `{{if}}` or `{{range}}`, and a variable cannot be used on both sides of it. Without a slot, write `<Icon name="x"/>`.
+- With a slot, attribute values are evaluated twice (before and after the content), so avoid functions with side effects.
+- Without capitalized files under `components/`, templates are not changed at all.
+
+### Notes
 
 - `RenderBlock` sends one block of a page (useful with htmx), `RenderError` falls back to plain text if the error page fails, and `Execute` writes to any `io.Writer`.
 - `New` finds syntax errors, missing partials and unsafe HTML. Mistyped fields only fail with real data: render every page once in your tests, and check that the output does not contain `ZgotmplZ` (a blocked URL or CSS value).
