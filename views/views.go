@@ -17,6 +17,16 @@
 //	{{define "main"}}<h1>{{.Title}}</h1>{{end}}
 //
 // Each page has its own template set, so two pages can define the same block.
+//
+// A capitalized file under components/ is also a tag, usable in every
+// template. <slot/> marks where the content goes:
+//
+//	components/Card.html   <article><h2>{{.title}}</h2><slot/></article>
+//	pages/home.html        <Card title={{.Name}}><p>Hello</p></Card>
+//
+// New reports unknown components, missing or unknown attributes, and tags that
+// do not nest. An attribute that the component tests with {{if .x}} or
+// {{with .x}} is optional.
 package views
 
 import (
@@ -28,6 +38,8 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
 )
 
@@ -168,38 +180,66 @@ func (v *Views) execute(page, block string, data any) (*bytes.Buffer, error) {
 func (v *Views) load() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{"asset": v.asset, "dict": dict}
 	maps.Copy(funcs, v.options.Funcs)
+	funcs[propsFunc] = dict
 	shared := template.New("").Funcs(funcs).Option("missingkey=error")
 
-	sources := map[string]string{} // page name to source
-	err := fs.WalkDir(v.options.Templates, ".", func(path string, d fs.DirEntry, err error) error {
+	sources := map[string]string{} // template name to source
+	err := fs.WalkDir(v.options.Templates, ".", func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		name, ok := strings.CutSuffix(path, ".html")
+		name, ok := strings.CutSuffix(file, ".html")
 		if !ok || d.IsDir() {
 			return nil
 		}
-		src, err := fs.ReadFile(v.options.Templates, path)
+		src, err := fs.ReadFile(v.options.Templates, file)
 		if err != nil {
 			return err
 		}
-		if page, ok := strings.CutPrefix(name, "pages/"); ok {
-			sources[page] = string(src)
-			return nil
-		}
-		_, err = shared.New(name).Parse(string(src))
-		return err
+		sources[name] = string(src)
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(sources) == 0 {
+
+	names := slices.Sorted(maps.Keys(sources))
+	components, err := findComponents(names)
+	if err != nil {
+		return nil, err
+	}
+	if err := parseComponents(shared, sources, components); err != nil {
+		return nil, err
+	}
+	pageSources := map[string]string{} // page name to source
+	var errs []error
+	for _, name := range names {
+		page, isPage := strings.CutPrefix(name, "pages/")
+		if c := components[path.Base(name)]; c != nil && c.file == name {
+			continue
+		}
+		src := sources[name]
+		if len(components) > 0 { // otherwise templates are used as they are
+			if src, _, _, err = rewrite(name, src, components, false); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		if isPage {
+			pageSources[page] = src
+		} else if _, err := shared.New(name).Parse(src); err != nil {
+			return nil, err
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	if len(pageSources) == 0 {
 		return nil, errors.New("no .html files in pages/")
 	}
 
-	pages := make(map[string]*template.Template, len(sources))
-	var errs []error
-	for page, src := range sources {
+	pages := make(map[string]*template.Template, len(pageSources))
+	for page, src := range pageSources {
 		t, err := parsePage(shared, "pages/"+page, src)
 		if err != nil {
 			errs = append(errs, err)
