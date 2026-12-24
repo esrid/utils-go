@@ -1,9 +1,11 @@
 package views
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"html/template"
+	"io"
 	"maps"
 	"path"
 	"reflect"
@@ -26,6 +28,7 @@ import (
 type component struct {
 	file  string // template name: components/Card
 	slot  bool
+	used  bool            // another template has its tag
 	attrs map[string]bool // attribute name to required; nil until known
 	open  bool            // the component uses its whole data, so any attribute is allowed
 }
@@ -37,6 +40,8 @@ const (
 	// These are separate from dict and print, which Options.Funcs may replace.
 	propsFunc = "_props"
 	textFunc  = "_text"
+	saveFunc  = "_save"
+	loadFunc  = "_load"
 )
 
 var (
@@ -116,6 +121,42 @@ func parseComponents(shared *template.Template, sources map[string]string, compo
 		}
 	}
 	return nil
+}
+
+// checkComponents finds missing templates and unsafe HTML in every component,
+// including those that no page uses.
+func checkComponents(shared *template.Template, components map[string]*component) error {
+	set, err := shared.Clone()
+	if err != nil {
+		return err
+	}
+	tags := slices.Sorted(maps.Keys(components))
+	const prefix = "check//"
+	for _, tag := range tags { // html/template cannot parse after the first Execute
+		c := components[tag]
+		// html/template checks everything before it runs anything, and then
+		// index fails, so that no component runs.
+		src := fmt.Sprintf(`{{$_ := index nil 0}}{{template %q .}}`, c.file)
+		if c.slot {
+			src += fmt.Sprintf(`{{template %q .}}`, c.file+endSuffix)
+		}
+		if _, err := set.New(prefix + tag).Parse(src); err != nil {
+			return err
+		}
+	}
+	var errs []error
+	for _, tag := range tags {
+		c := components[tag]
+		err, ok := errors.AsType[*template.Error](set.ExecuteTemplate(io.Discard, prefix+tag, nil))
+		if !ok {
+			continue // only the error of index
+		}
+		if err.ErrorCode == template.ErrEndContext && c.used {
+			continue // it may be completed where it is used, which has its own check
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", c.file, err))
+	}
+	return errors.Join(errs...)
 }
 
 // rewrite replaces component tags with template calls. In a component it also
@@ -200,16 +241,24 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 			if slot {
 				return fail("a component can have only one <slot/>")
 			}
+			// Variables do not exist after the slot, so the attributes of the
+			// open tags go through this component's own data.
+			load := ""
 			for i, o := range stack {
 				if strings.HasPrefix(o.tag, "{{") {
 					return fail("<slot/> cannot be inside %s", o.tag)
 				}
-				stack[i].vals = o.args // the variable does not exist after the slot
+				if scan { // "$" would look like a use of the whole data
+					stack[i].vals = o.args
+					continue
+				}
+				fmt.Fprintf(&out, `{{$_ := %s $ %q %s}}`, saveFunc, o.vals, o.vals)
+				load += fmt.Sprintf(`{{%s := %s $ %q}}`, o.vals, loadFunc, o.vals)
 			}
 			slot = true
 			head = out.String()
 			out.Reset()
-			out.WriteString(newlines(src[:pos]))
+			out.WriteString(newlines(src[:pos]) + load)
 			continue
 		}
 
@@ -274,6 +323,7 @@ func rewrite(name, src string, components map[string]*component, scan bool) (hea
 		pos += len(end[0])
 
 		if !scan {
+			c.used = c.used || c.file != name
 			for _, a := range slices.Sorted(maps.Keys(given)) {
 				if _, ok := c.attrs[a]; !ok && !c.open {
 					return fail("<%s> has no attribute %q (it has: %s)", tag, a,
@@ -354,6 +404,28 @@ func pipeline(action string) string {
 		s = strings.ReplaceAll(s, "\n", " ") // newlines adds them back
 	}
 	return "(" + s + ")"
+}
+
+// attributes is the data of a component. Its own type tells it from a map that
+// belongs to the caller, which must not be changed.
+type attributes map[string]any
+
+func newAttributes(pairs ...any) (attributes, error) { return dict(pairs...) }
+
+// save and load carry a value from the last action before a slot to the first
+// one after it. load removes it, so that the component never sees it.
+func save(data any, key string, value any) string {
+	if a, ok := data.(attributes); ok {
+		a[key] = value
+	}
+	return ""
+}
+
+func load(data any, key string) any {
+	a, _ := data.(attributes)
+	value := a[key]
+	delete(a, key)
+	return value
 }
 
 // text joins values the way html/template prints them: it follows pointers,
